@@ -7,6 +7,7 @@
   const fmt = (n) => Number(n || 0).toLocaleString();
   const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
   const mobileMQ = matchMedia('(max-width: 760px)');
+  const sheetMQ = matchMedia('(max-width: 1024px)');
 
   let state = null;
   let roomId = null;
@@ -17,6 +18,8 @@
   let activeTab = 'players';
   let seenChat = 0;
   let sheetOpen = false;
+  let seenBoardLen = 0;
+  let seenHandNo = 0;
   let soundOn = localStorage.getItem('pn_sound') !== 'off';
 
   // ───────── storage ─────────
@@ -271,6 +274,7 @@
 
   document.addEventListener('click', async (e) => {
     if (!e.target.closest('#menu') && !e.target.closest('#menu-btn')) closeMenu();
+    if (raiseOpen && !e.composedPath().includes($('#action-bar'))) { raiseOpen = false; renderActions(); }
     const mm = e.target.closest('[data-menu]');
     if (mm) {
       closeMenu();
@@ -297,12 +301,37 @@
     if (tr && confirm(`Make ${tr.dataset.name} the host?`)) return emit('host', { cmd: 'transfer', target: tr.dataset.transfer });
   });
 
-  // ───────── table ─────────
-  const ANGLES_WIDE = [90, 135, 180, 225, 270, 315, 0, 45];
-  const ANGLES_TALL = [90, 140, 180, 220, 270, 320, 0, 40];
-  function seatPos(d, rx, ry, extraDeg = 0) {
-    const a = (((mobileMQ.matches ? ANGLES_TALL : ANGLES_WIDE)[d] + extraDeg) * Math.PI) / 180;
-    return { left: 50 + rx * Math.cos(a), top: 50 + ry * Math.sin(a) };
+  // ───────── table (explicit stadium coordinates: zero card/seat/bet overlap) ─────────
+  // Index d = 0..7 clockwise from viewer (0 = bottom center).
+  const LAYOUT_WIDE = [
+    { seat: [50, 93], bet: [50, 76], btn: [59, 86] }, // 0: bottom center (You)
+    { seat: [21, 88], bet: [28, 72], btn: [30, 82] }, // 1: bottom-left rail
+    { seat: [7,  50], bet: [21, 50], btn: [15, 62] }, // 2: middle-left end
+    { seat: [21, 13], bet: [28, 28], btn: [30, 19] }, // 3: top-left rail
+    { seat: [50, 9],  bet: [50, 24], btn: [41, 16] }, // 4: top-center rail
+    { seat: [79, 13], bet: [72, 28], btn: [70, 19] }, // 5: top-right rail
+    { seat: [93, 50], bet: [79, 50], btn: [85, 38] }, // 6: middle-right end
+    { seat: [79, 88], bet: [72, 72], btn: [70, 82] }, // 7: bottom-right rail
+  ];
+  // Portrait phone: side seats sit ABOVE (y=33.5%) and BELOW (y=76.5%) the middle band,
+  // leaving the entire horizontal center (y=43%..64%) 100% clear for the 5 community cards.
+  const LAYOUT_TALL = [
+    { seat: [50, 93.5], bet: [50, 80.5], btn: [68, 90] }, // 0: bottom center (You)
+    { seat: [14, 78.5], bet: [35, 73],   btn: [28, 82] }, // 1: lower-left rail
+    { seat: [14, 31],   bet: [35, 35.5], btn: [28, 28] }, // 2: upper-left rail
+    { seat: [15, 9.5],  bet: [34, 21],   btn: [28, 13] }, // 3: top-left rail
+    { seat: [50, 8],    bet: [50, 21],   btn: [63, 12] }, // 4: top-center rail
+    { seat: [85, 9.5],  bet: [66, 21],   btn: [72, 13] }, // 5: top-right rail
+    { seat: [86, 31],   bet: [65, 35.5], btn: [72, 28] }, // 6: upper-right rail
+    { seat: [86, 78.5], bet: [65, 73],   btn: [72, 82] }, // 7: lower-right rail
+  ];
+  function slotFor(d) {
+    const L = (mobileMQ.matches ? LAYOUT_TALL : LAYOUT_WIDE)[d];
+    return {
+      seat: { left: L.seat[0], top: L.seat[1] },
+      bet:  { left: L.bet[0],  top: L.bet[1] },
+      btn:  { left: L.btn[0],  top: L.btn[1] },
+    };
   }
   function winners() {
     const h = state.hand;
@@ -318,18 +347,26 @@
     const s = state, h = s.hand;
     const mySeat = s.me ? s.me.seat : null;
     const disp = (seat) => (mySeat === null ? seat : (seat - mySeat + 8) % 8);
-    const mobile = mobileMQ.matches;
 
     const last = [...s.log].reverse().find((l) => l.kind !== 'system') || s.log[s.log.length - 1];
     $('#dealer-bubble').textContent = last ? last.text : 'Welcome!';
+    const stTag = $('#street-tag');
+    if (h) {
+      stTag.textContent = h.finished ? (h.result?.uncontested ? 'HAND OVER' : 'SHOWDOWN') : h.stage.toUpperCase();
+      stTag.classList.remove('hidden');
+    } else stTag.classList.add('hidden');
 
     const W = winners();
     const board = h ? h.board : [];
+    const hNo = h ? h.number : 0;
+    if (hNo !== seenHandNo) seenBoardLen = 0;
     let bhtml = '';
     for (let i = 0; i < 5; i++) {
       const c = board[i];
-      bhtml += c ? cardHTML(c, W.showdown ? (W.cards.has(c) ? 'win' : 'dim') : '') : cardHTML(null);
+      const fresh = c && i >= seenBoardLen ? 'deal' : '';
+      bhtml += c ? cardHTML(c, `${fresh} ${W.showdown ? (W.cards.has(c) ? 'win' : 'dim') : ''}`.trim()) : cardHTML(null);
     }
+    seenBoardLen = board.length;
     setHTML('#board', bhtml);
 
     // Pot / winner banner / start CTA
@@ -355,10 +392,12 @@
     for (let seat = 0; seat < s.maxSeats; seat++) {
       const p = s.seats[seat];
       const d = disp(seat);
-      const pos = d === 0 && mobile ? seatPos(d, 50, 45) : seatPos(d, 50, 50);
+      const slot = slotFor(d);
+      const pos = slot.seat;
       if (!p) {
         const canSit = s.me && s.me.seat === null && !s.me.left;
-        html += `<div class="seat empty" style="left:${pos.left}%;top:${pos.top}%"><div class="hole"></div><div class="plate">${canSit ? `<button class="btn small primary" data-me="sit" data-seat="${seat}">Sit</button>` : 'Empty'}</div><div class="tag"></div></div>`;
+        if (!canSit && s.running) continue; // keep running table clutter-free when already seated
+        html += `<div class="seat empty" style="left:${pos.left}%;top:${pos.top}%"><div class="plate">${canSit ? `<button class="btn small primary" data-me="sit" data-seat="${seat}">Sit</button>` : `Seat ${seat + 1}`}</div></div>`;
         continue;
       }
       const isMe = p.pid === s.you;
@@ -376,15 +415,15 @@
       else if (!p.inHand && h && !h.finished) tag = 'Next hand';
       else if (p.chips === 0) tag = 'Busted';
       html += `<div class="${cls}" style="left:${pos.left}%;top:${pos.top}%">
-        <div class="hole">${cards}</div>
+        ${cards ? `<div class="hole">${cards}</div>` : ''}
         <div class="plate">${p.isHost ? '<span class="host-crown" title="Host">👑</span>' : ''}${avatar(p.name)}<div class="info"><div class="nm">${esc(isMe ? 'You' : p.name)}</div><div class="ch">${fmt(p.chips)}</div></div>${turn ? '<div class="timer" data-timer></div>' : ''}</div>
         <div class="${tagCls}">${tag}</div></div>`;
       if (p.bet > 0) {
-        const bp = mobile ? seatPos(d, 30, 31) : seatPos(d, 31, 29);
+        const bp = slot.bet;
         html += `<div class="bet" style="left:${bp.left}%;top:${bp.top}%"><span class="chip"></span>${fmt(p.bet)}</div>`;
       }
       if (h && h.button === seat) {
-        const dp = mobile ? seatPos(d, 33, 36, -20) : seatPos(d, 37, 37, -16);
+        const dp = slot.btn;
         html += `<div class="dbtn" style="left:${dp.left}%;top:${dp.top}%" title="Dealer button">D</div>`;
       }
     }
@@ -394,11 +433,14 @@
   // ───────── my hand (dock) ─────────
   function renderMyHand() {
     const s = state, h = s.hand;
+    const hNo = h ? h.number : 0;
+    const fresh = hNo && hNo !== seenHandNo ? 'deal' : '';
+    seenHandNo = hNo;
     const mine = s.me && s.me.seat !== null ? s.seats[s.me.seat] : null;
     if (!h || !mine || !mine.cards || !mine.cards.length) { setHTML('#my-hand', ''); return; }
     const W = winners();
     const won = W.seats.has(s.me.seat);
-    const cards = mine.cards.map((c) => cardHTML(c, `lg ${W.showdown && won && W.cards.has(c) ? 'win' : ''}${mine.folded ? ' dim' : ''}`)).join('');
+    const cards = mine.cards.map((c) => cardHTML(c, `lg ${fresh} ${W.showdown && won && W.cards.has(c) ? 'win' : ''}${mine.folded ? ' dim' : ''}`)).join('');
     let name = describeHand(mine.cards, h.board);
     let sub = `${fmt(mine.chips)} chips${mine.bet ? ` · ${fmt(mine.bet)} in` : ''}`;
     if (mine.folded) { sub = `Folded · ${sub}`; }
@@ -547,12 +589,12 @@
     document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
     document.querySelectorAll('.tab-body').forEach((x) => x.classList.toggle('hidden', x.id !== `tab-${activeTab}`));
     markTabSeen();
-    if (activeTab === 'chat' && !mobileMQ.matches) $('#chat-input').focus();
+    if (activeTab === 'chat' && !sheetMQ.matches) $('#chat-input').focus();
     if (activeTab === 'alltime') loadAllTime();
     render();
   }));
   function markTabSeen() {
-    if (activeTab === 'chat' && (sheetOpen || !mobileMQ.matches)) seenChat = state?.chat.length || 0;
+    if (activeTab === 'chat' && (sheetOpen || !sheetMQ.matches)) seenChat = state?.chat.length || 0;
     updateBadges();
   }
   function updateBadges() {

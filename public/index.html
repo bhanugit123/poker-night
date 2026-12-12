@@ -62,7 +62,7 @@
       <div class="meta"><span id="blinds"></span><span id="hand-no"></span></div>
       <div class="top-actions">
         <span id="conn" class="dot" title="Connection"></span>
-        <button id="panel-btn" class="icon-btn mobile-only" title="Stats & chat">📊<span id="chat-badge-m" class="badge hidden"></span></button>
+        <button id="panel-btn" class="icon-btn sheet-only" title="Stats & chat">📊<span id="chat-badge-m" class="badge hidden"></span></button>
         <button id="menu-btn" class="icon-btn" title="Menu">☰</button>
       </div>
       <div id="menu" class="menu hidden"></div>
@@ -70,13 +70,17 @@
 
     <div class="layout">
       <main class="table-area">
+        <div class="dealer-bar">
+          <span id="street-tag" class="street-tag hidden"></span>
+          <span class="dealer-ico">🎩</span>
+          <span class="dealer-msg" id="dealer-bubble">Welcome to the table!</span>
+        </div>
         <div class="table-wrap">
           <div id="table" class="table">
             <div class="felt">
               <div class="center">
-                <div class="dealer"><span class="dealer-ico">🎩</span><span class="dealer-bubble" id="dealer-bubble">Welcome to the table!</span></div>
-                <div class="board" id="board"></div>
                 <div class="pot" id="pot"></div>
+                <div class="board" id="board"></div>
               </div>
             </div>
             <div id="seats"></div>
@@ -90,7 +94,7 @@
       </main>
 
       <aside class="sidebar" id="sidebar">
-        <div class="sheet-head mobile-only"><span class="grab"></span><button id="sheet-close" class="icon-btn">✕</button></div>
+        <div class="sheet-head sheet-only"><span class="grab"></span><button id="sheet-close" class="icon-btn">✕</button></div>
         <nav class="tabs">
           <button data-tab="players" class="active">Session</button>
           <button data-tab="history">Hands</button>
