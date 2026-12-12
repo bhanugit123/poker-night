@@ -1,0 +1,18 @@
+# Render Blueprint: free web service. Results are stored in a free Neon Postgres (DATABASE_URL),
+# because Render's free plan has no persistent disk.
+services:
+  - type: web
+    name: poker-night
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TABLE_PASSWORD
+        sync: false # you'll be asked for it when creating the service
+      - key: DATABASE_URL
+        sync: false # paste the Neon connection string

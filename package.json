@@ -1,0 +1,24 @@
+{
+  "name": "poker-night",
+  "version": "1.0.0",
+  "description": "Private real-time Texas Hold'em for up to 8 friends, with an automated dealer.",
+  "main": "server/index.js",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test tests/engine.test.js tests/store.test.js tests/integration.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "pg-mem": "^3.0.14",
+    "socket.io-client": "^4.8.1"
+  }
+}

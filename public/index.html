@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Poker Night · Texas Hold'em</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♠</text></svg>" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- ───────── Lobby ───────── -->
+  <section id="lobby" class="screen">
+    <div class="lobby-card">
+      <h1><span class="suit">♠</span> Poker Night</h1>
+      <p class="sub">Private Texas Hold'em for you and up to 7 friends.</p>
+
+      <label class="field">Your name
+        <input id="name" maxlength="16" placeholder="e.g. Vishnu" autocomplete="nickname" />
+      </label>
+      <label class="field hidden" id="pw-field">Table password
+        <input id="password" type="password" placeholder="Ask the host in your group chat" autocomplete="current-password" />
+      </label>
+
+      <div id="join-box" class="box">
+        <h3>Join a table</h3>
+        <div class="row">
+          <input id="room-code" maxlength="6" placeholder="Invite code" />
+          <button id="join-btn" class="btn primary">Join</button>
+        </div>
+      </div>
+
+      <div class="divider"><span>or</span></div>
+
+      <div class="box">
+        <h3>Host a new table</h3>
+        <div class="grid4">
+          <label>Small blind<input id="s-sb" type="number" value="10" min="1" /></label>
+          <label>Big blind<input id="s-bb" type="number" value="20" min="2" /></label>
+          <label>Buy-in<input id="s-stack" type="number" value="2000" min="200" /></label>
+          <label>Turn (sec)<input id="s-turn" type="number" value="30" min="10" max="300" /></label>
+        </div>
+        <button id="create-btn" class="btn gold wide">Create table &amp; get invite link</button>
+      </div>
+      <p id="lobby-error" class="error"></p>
+      <p class="fine">Play chips only. No real money.</p>
+    </div>
+  </section>
+
+  <!-- ───────── Game ───────── -->
+  <section id="game" class="screen hidden">
+    <header class="topbar">
+      <div class="brand"><span class="suit">♠</span> Poker Night</div>
+      <div class="room">
+        Room <b id="room-id"></b>
+        <button id="copy-invite" class="btn small">Copy invite link</button>
+      </div>
+      <div class="meta"><span id="blinds"></span><span id="hand-no"></span><span id="conn" class="dot"></span></div>
+      <div class="host-controls" id="host-controls"></div>
+      <div class="me-controls" id="me-controls"></div>
+    </header>
+
+    <div class="layout">
+      <main class="table-area">
+        <div class="table-wrap">
+          <div id="table" class="table">
+            <div class="felt">
+              <div class="center">
+                <div class="dealer">
+                  <div class="dealer-avatar">🎩</div>
+                  <div class="dealer-bubble" id="dealer-bubble">Welcome to the table!</div>
+                </div>
+                <div class="board" id="board"></div>
+                <div class="pot" id="pot"></div>
+              </div>
+            </div>
+            <div id="seats"></div>
+          </div>
+        </div>
+
+        <div id="action-bar" class="action-bar"></div>
+      </main>
+
+      <aside class="sidebar">
+        <nav class="tabs">
+          <button data-tab="players" class="active">Session</button>
+          <button data-tab="history">Hands</button>
+          <button data-tab="alltime">All-time</button>
+          <button data-tab="log">Log</button>
+          <button data-tab="chat">Chat <span id="chat-badge" class="badge hidden"></span></button>
+        </nav>
+        <div class="tab-body" id="tab-players"></div>
+        <div class="tab-body hidden" id="tab-history"></div>
+        <div class="tab-body hidden" id="tab-alltime"></div>
+        <div class="tab-body hidden" id="tab-log"></div>
+        <div class="tab-body hidden" id="tab-chat">
+          <div id="chat-list" class="chat-list"></div>
+          <form id="chat-form" class="chat-form"><input id="chat-input" maxlength="200" placeholder="Say something…" /><button class="btn small">Send</button></form>
+        </div>
+      </aside>
+    </div>
+
+    <dialog id="settings-dialog">
+      <form method="dialog" id="settings-form">
+        <h3>Table settings</h3>
+        <div class="grid4">
+          <label>Small blind<input name="smallBlind" type="number" min="1" /></label>
+          <label>Big blind<input name="bigBlind" type="number" min="2" /></label>
+          <label>Buy-in<input name="startingStack" type="number" min="20" /></label>
+          <label>Turn (sec)<input name="turnSeconds" type="number" min="10" max="300" /></label>
+        </div>
+        <p class="fine">Changes apply from the next hand.</p>
+        <div class="row end"><button value="cancel" class="btn">Cancel</button><button value="save" class="btn primary">Save</button></div>
+      </form>
+    </dialog>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

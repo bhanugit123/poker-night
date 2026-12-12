@@ -1,0 +1,32 @@
+# Fly.io config. Change `app` to a unique name before the first deploy.
+app = "poker-night-change-me"
+primary_region = "sjc"
+
+[env]
+  PORT = "8080"
+  DATA_DIR = "/data"
+
+# 1 GB disk that keeps the saved game nights across restarts and deploys.
+[[mounts]]
+  source = "poker_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Sleeps when nobody is connected and wakes on the first visit (~2-3s), so you only pay for game time.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/health"
+    timeout = "5s"
+
+[[vm]]
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1
