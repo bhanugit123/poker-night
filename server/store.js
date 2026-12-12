@@ -75,7 +75,9 @@ function fileBackend(dataDir) {
 function postgresBackend({ databaseUrl, pool }) {
   if (!pool) {
     const { Pool } = require('pg');
-    pool = new Pool({ connectionString: databaseUrl, max: 3, idleTimeoutMillis: 30000, connectionTimeoutMillis: 15000 });
+    // Pin full certificate verification (pg's current meaning of sslmode=require) so a future pg upgrade can't weaken it.
+    const connectionString = String(databaseUrl).replace(/([?&])sslmode=(prefer|require|verify-ca)\b/, '$1sslmode=verify-full');
+    pool = new Pool({ connectionString, max: 3, idleTimeoutMillis: 30000, connectionTimeoutMillis: 15000 });
     pool.on('error', (e) => console.error('Postgres pool error:', e.message));
   }
   return {

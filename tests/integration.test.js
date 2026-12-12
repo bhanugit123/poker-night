@@ -16,7 +16,8 @@ const PASSWORD = 'friday-night';
 function startServer() {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
-      env: { ...process.env, PORT: String(PORT), PN_FAST: '1', DATA_DIR, TABLE_PASSWORD: PASSWORD },
+      // DATABASE_URL='' keeps tests on temp files even if .env.local points at a real Neon database.
+      env: { ...process.env, PORT: String(PORT), PN_FAST: '1', DATA_DIR, TABLE_PASSWORD: PASSWORD, DATABASE_URL: '' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     proc.stdout.on('data', (d) => { if (String(d).includes('running')) resolve(proc); });

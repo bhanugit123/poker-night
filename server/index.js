@@ -1,5 +1,11 @@
 'use strict';
 const path = require('path');
+const fs = require('fs');
+// Load local env files (written by `neon init`). Real environment variables (e.g. on Render) take precedence.
+for (const f of ['.env.local', '.env']) {
+  const file = path.join(__dirname, '..', f);
+  if (fs.existsSync(file)) process.loadEnvFile(file);
+}
 const http = require('http');
 const crypto = require('crypto');
 const express = require('express');
