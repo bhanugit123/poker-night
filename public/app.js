@@ -6,18 +6,22 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n) => Number(n || 0).toLocaleString();
   const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
+  const mobileMQ = matchMedia('(max-width: 760px)');
 
   let state = null;
   let roomId = null;
   let clockOffset = 0;
   let actionKey = '';
+  let raiseOpen = false;
+  let raiseTo = 0;
   let activeTab = 'players';
   let seenChat = 0;
-  let lastLogLen = 0;
+  let sheetOpen = false;
+  let soundOn = localStorage.getItem('pn_sound') !== 'off';
 
+  // ───────── storage ─────────
   const tokenKey = (r) => `pn_token_${r}`;
-  // Per-tab identity (sessionStorage) so several players can share one computer;
-  // localStorage keeps a backup so a closed tab can "Rejoin as …" from the lobby.
+  // Per-tab identity (sessionStorage) so several players can share one device; localStorage backup for "Rejoin as…".
   const getToken = (r) => sessionStorage.getItem(tokenKey(r));
   const getSaved = (r) => { try { return JSON.parse(localStorage.getItem(tokenKey(r)) || 'null'); } catch { return null; } };
   const forget = (r) => { sessionStorage.removeItem(tokenKey(r)); localStorage.removeItem(tokenKey(r)); };
@@ -40,14 +44,25 @@
       });
     });
   }
-  function beep() {
+  function yourTurnAlert() {
+    if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+    if (!soundOn) return;
     try {
-      const ctx = beep.ctx || (beep.ctx = new (window.AudioContext || window.webkitAudioContext)());
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.frequency.value = 880; g.gain.value = 0.06;
-      o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.12);
+      const ctx = yourTurnAlert.ctx || (yourTurnAlert.ctx = new (window.AudioContext || window.webkitAudioContext)());
+      [880, 1175].forEach((f, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = f; g.gain.value = 0.05;
+        o.connect(g); g.connect(ctx.destination);
+        o.start(ctx.currentTime + i * 0.12); o.stop(ctx.currentTime + i * 0.12 + 0.1);
+      });
     } catch { /* ignore */ }
   }
+  function avatarColor(name) {
+    let h = 0;
+    for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    return `hsl(${h} 65% 48%)`;
+  }
+  const avatar = (name) => `<span class="avatar" style="background:${avatarColor(name)}">${esc(String(name).charAt(0).toUpperCase())}</span>`;
   function cardHTML(c, cls = '') {
     if (!c) return `<div class="card slot ${cls}"></div>`;
     if (c === '??') return `<div class="card back ${cls}"></div>`;
@@ -55,33 +70,90 @@
     const red = c[1] === 'h' || c[1] === 'd';
     return `<div class="card ${red ? 'red' : ''} ${cls}"><span class="r">${r}</span><span class="s">${SUIT[c[1]]}</span></div>`;
   }
+  function setHTML(sel, html) {
+    const el = typeof sel === 'string' ? $(sel) : sel;
+    if (el.dataset.k !== html) { el.innerHTML = html; el.dataset.k = html; }
+  }
+
+  // Keep the phone screen awake while at the table.
+  let wakeLock = null;
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator && !wakeLock && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch { /* not supported */ }
+  }
+  document.addEventListener('visibilitychange', () => { if (roomId) keepAwake(); });
+
+  // ───────── hand description (client-side, for your own cards only) ─────────
+  const RANKS = '23456789TJQKA';
+  const rv = (c) => RANKS.indexOf(c[0]) + 2;
+  const ONE = { 14: 'Ace', 13: 'King', 12: 'Queen', 11: 'Jack', 10: 'Ten', 9: 'Nine', 8: 'Eight', 7: 'Seven', 6: 'Six', 5: 'Five', 4: 'Four', 3: 'Three', 2: 'Two' };
+  const MANY = { 14: 'Aces', 13: 'Kings', 12: 'Queens', 11: 'Jacks', 10: 'Tens', 9: 'Nines', 8: 'Eights', 7: 'Sevens', 6: 'Sixes', 5: 'Fives', 4: 'Fours', 3: 'Threes', 2: 'Twos' };
+  function eval5(cards) {
+    const ranks = cards.map(rv).sort((a, b) => b - a);
+    const flush = cards.every((c) => c[1] === cards[0][1]);
+    const uniq = [...new Set(ranks)];
+    let sh = 0;
+    if (uniq.length === 5) { if (uniq[0] - uniq[4] === 4) sh = uniq[0]; else if (uniq[0] === 14 && uniq[1] === 5) sh = 5; }
+    const cnt = {};
+    for (const r of ranks) cnt[r] = (cnt[r] || 0) + 1;
+    const gr = Object.entries(cnt).map(([r, c]) => [+r, c]).sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+    const g = gr.map((x) => x[0]);
+    if (sh && flush) return [8, sh];
+    if (gr[0][1] === 4) return [7, ...g];
+    if (gr[0][1] === 3 && gr[1][1] === 2) return [6, ...g];
+    if (flush) return [5, ...ranks];
+    if (sh) return [4, sh];
+    if (gr[0][1] === 3) return [3, ...g];
+    if (gr[0][1] === 2 && gr[1][1] === 2) return [2, ...g];
+    if (gr[0][1] === 2) return [1, ...g];
+    return [0, ...ranks];
+  }
+  function cmp(a, b) { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; }
+  function describeHand(hole, board) {
+    if (!hole || hole.length !== 2 || hole.includes('??')) return '';
+    if (board.length < 3) {
+      const [a, b] = hole.map(rv).sort((x, y) => y - x);
+      if (a === b) return `Pocket ${MANY[a]}`;
+      return `${ONE[a]}-${ONE[b]}${hole[0][1] === hole[1][1] ? ' suited' : ''}`;
+    }
+    const all = [...hole, ...board];
+    let best = null;
+    const pick = (start, chosen) => {
+      if (chosen.length === 5) { const s = eval5(chosen); if (!best || cmp(s, best) > 0) best = s; return; }
+      for (let i = start; i <= all.length - (5 - chosen.length); i++) pick(i + 1, [...chosen, all[i]]);
+    };
+    pick(0, []);
+    const [c, a, b] = best;
+    return [
+      `${ONE[a]} high`, `Pair of ${MANY[a]}`, `Two pair, ${MANY[a]} & ${MANY[b]}`, `Three ${MANY[a]}`,
+      `Straight, ${ONE[a]} high`, 'Flush', `Full house, ${MANY[a]} full of ${MANY[b]}`, `Four ${MANY[a]}`,
+      a === 14 ? 'Royal flush!' : `Straight flush, ${ONE[a]} high`,
+    ][c];
+  }
 
   // ───────── lobby ─────────
   const params = new URLSearchParams(location.search);
   $('#name').value = localStorage.getItem('pn_name') || '';
   $('#password').value = localStorage.getItem('pn_pw') || '';
   fetch('/api/config').then((r) => r.json()).then((c) => { if (c.passwordRequired) $('#pw-field').classList.remove('hidden'); }).catch(() => {});
-  const password = () => {
-    const pw = $('#password').value;
-    if (pw) localStorage.setItem('pn_pw', pw);
-    return pw;
-  };
+  const password = () => { const pw = $('#password').value; if (pw) localStorage.setItem('pn_pw', pw); return pw; };
+
   if (params.get('room')) {
     const code = params.get('room').toUpperCase();
     $('#room-code').value = code;
-    $('#create-btn').closest('.box').previousElementSibling.classList.add('hidden'); // hide "or"
-    $('#create-btn').closest('.box').classList.add('hidden');
+    $('#create-box').classList.add('hidden');
     const saved = getSaved(code);
     if (saved && !getToken(code)) {
       const btn = document.createElement('button');
-      btn.className = 'btn gold wide';
+      btn.className = 'btn accent wide';
       btn.textContent = `Rejoin as ${saved.name}`;
       btn.onclick = async () => {
         const res = await emit('joinRoom', { roomId: code, token: saved.token });
         if (res.ok) enterRoom(res); else { forget(code); btn.remove(); lobbyError(res.error); }
       };
-      $('#join-box').appendChild(btn);
+      $('#join-box').prepend(btn);
     }
+  } else {
+    $('#join-btn').classList.replace('primary', 'ghost');
   }
 
   function lobbyError(msg) { $('#lobby-error').textContent = msg || ''; }
@@ -99,18 +171,18 @@
     $('#lobby').classList.add('hidden');
     $('#game').classList.remove('hidden');
     lobbyError('');
+    keepAwake();
   }
   $('#create-btn').onclick = async () => {
     const name = rememberName(); if (!name) return;
     const settings = { smallBlind: $('#s-sb').value, bigBlind: $('#s-bb').value, startingStack: $('#s-stack').value, turnSeconds: $('#s-turn').value };
     const res = await emit('createRoom', { name, settings, password: password() });
-    if (res.ok) { enterRoom(res); copyInvite(); } else lobbyError(res.error);
+    if (res.ok) { enterRoom(res); toast('Table created! Tap the room code to invite.', true); } else lobbyError(res.error);
   };
   async function join() {
     const code = $('#room-code').value.trim().toUpperCase();
     if (!code) return lobbyError('Enter the invite code');
-    const name = rememberName();
-    if (!name) return;
+    const name = rememberName(); if (!name) return;
     const res = await emit('joinRoom', { roomId: code, name, password: password() });
     if (res.ok) enterRoom(res); else lobbyError(res.error);
   }
@@ -118,7 +190,6 @@
   $('#room-code').onkeydown = (e) => { if (e.key === 'Enter') join(); };
   $('#name').onkeydown = (e) => { if (e.key === 'Enter') ($('#room-code').value ? join() : $('#create-btn').click()); };
 
-  // Auto-rejoin (refresh / reconnect) using the secret token.
   socket.on('connect', async () => {
     $('#conn').classList.remove('off');
     const code = roomId || (params.get('room') || '').toUpperCase();
@@ -130,14 +201,16 @@
   });
   socket.on('disconnect', () => $('#conn').classList.add('off'));
 
-  function copyInvite() {
-    const link = `${location.origin}/?room=${roomId}`;
-    (navigator.clipboard?.writeText(link) || Promise.reject()).then(
-      () => toast('Invite link copied. Send it to your friends!', true),
-      () => prompt('Copy this invite link:', link),
-    );
+  // Invite: native share sheet on phones, clipboard on desktop.
+  async function invite() {
+    const url = `${location.origin}/?room=${roomId}`;
+    if (navigator.share && mobileMQ.matches) {
+      try { await navigator.share({ title: 'Poker Night', text: `Join my poker table (code ${roomId})`, url }); return; } catch { /* cancelled */ return; }
+    }
+    try { await navigator.clipboard.writeText(url); toast('Invite link copied. Send it to your friends!', true); }
+    catch { prompt('Copy this invite link:', url); }
   }
-  $('#copy-invite').onclick = copyInvite;
+  $('#share-btn').onclick = invite;
 
   // ───────── state ─────────
   socket.on('state', (s) => {
@@ -145,340 +218,395 @@
     clockOffset = s.serverTime - Date.now();
     render();
   });
+  mobileMQ.addEventListener('change', () => { document.querySelectorAll('[data-k]').forEach((el) => delete el.dataset.k); actionKey = ''; render(); });
 
   function render() {
     if (!state) return;
     renderTop();
     renderTable();
+    renderMyHand();
     renderActions();
     renderSidebar();
   }
 
+  // ───────── top bar + menu ─────────
   function renderTop() {
     const s = state;
     $('#room-id').textContent = s.roomId;
     $('#blinds').textContent = `Blinds ${fmt(s.settings.smallBlind)}/${fmt(s.settings.bigBlind)}`;
     $('#hand-no').textContent = s.handNumber ? `Hand #${s.handNumber}` : 'Not started';
-    const hc = $('#host-controls');
-    hc.innerHTML = s.isHost
-      ? `${s.running ? '<button class="btn small" data-host="pause">⏸ Pause</button>' : '<button class="btn small green" data-host="start">▶ Start game</button>'}
-         <button class="btn small" id="open-settings">⚙ Settings</button>`
-      : '';
-    const me = s.me;
-    const mc = $('#me-controls');
-    let html = '';
-    if (me && me.seat !== null) {
-      html += me.sittingOut ? '<button class="btn small green" data-me="sitIn">Sit in</button>' : '<button class="btn small" data-me="sitOut">Sit out</button>';
-      if (me.chips === 0) html += '<button class="btn small gold" data-me="rebuy">Rebuy</button>';
-    }
-    html += '<button class="btn small danger" data-me="leave">Leave</button>';
-    mc.innerHTML = html;
+    renderMenu();
   }
+  function renderMenu() {
+    const s = state, me = s.me;
+    let html = `<div class="menu-info">Room ${esc(s.roomId)} · blinds ${fmt(s.settings.smallBlind)}/${fmt(s.settings.bigBlind)} · ${s.settings.turnSeconds}s turns</div>`;
+    html += '<button class="mi" data-menu="invite">📨 Invite friends</button>';
+    if (s.isHost) {
+      html += '<div class="sep"></div>';
+      html += s.running ? '<button class="mi" data-host="pause">⏸ Pause after this hand</button>' : '<button class="mi" data-host="start">▶ Start game</button>';
+      html += '<button class="mi" data-menu="settings">⚙ Table settings</button>';
+    }
+    if (me && me.seat !== null) {
+      html += '<div class="sep"></div>';
+      html += me.sittingOut ? '<button class="mi" data-me="sitIn">🙋 Sit back in</button>' : '<button class="mi" data-me="sitOut">☕ Sit out</button>';
+      if (me.chips === 0) html += `<button class="mi" data-me="rebuy">💰 Rebuy ${fmt(s.settings.startingStack)}</button>`;
+    }
+    html += `<button class="mi" data-menu="sound">${soundOn ? '🔔 Sound on' : '🔕 Sound off'}</button>`;
+    html += '<div class="sep"></div><button class="mi danger" data-me="leave">🚪 Leave table</button>';
+    setHTML('#menu', html);
+  }
+  const closeMenu = () => $('#menu').classList.add('hidden');
+  $('#menu-btn').onclick = (e) => { e.stopPropagation(); $('#menu').classList.toggle('hidden'); };
+
+  // Bottom sheet (phones)
+  function setSheet(open) {
+    sheetOpen = open;
+    $('#sidebar').classList.toggle('open', open);
+    $('#scrim').classList.toggle('hidden', !open);
+    if (open) markTabSeen();
+  }
+  $('#panel-btn').onclick = () => setSheet(true);
+  $('#sheet-close').onclick = () => setSheet(false);
+  $('#scrim').onclick = () => setSheet(false);
 
   document.addEventListener('click', async (e) => {
+    if (!e.target.closest('#menu') && !e.target.closest('#menu-btn')) closeMenu();
+    const mm = e.target.closest('[data-menu]');
+    if (mm) {
+      closeMenu();
+      const k = mm.dataset.menu;
+      if (k === 'invite') invite();
+      if (k === 'settings') openSettings();
+      if (k === 'sound') { soundOn = !soundOn; localStorage.setItem('pn_sound', soundOn ? 'on' : 'off'); renderMenu(); }
+      return;
+    }
     const h = e.target.closest('[data-host]');
-    if (h) return emit('host', { cmd: h.dataset.host, target: h.dataset.target });
+    if (h) { closeMenu(); return emit('host', { cmd: h.dataset.host, target: h.dataset.target }); }
     const m = e.target.closest('[data-me]');
     if (m) {
+      closeMenu();
       const cmd = m.dataset.me;
-      if (cmd === 'leave' && !confirm('Leave the table? Your session stats stay on the leaderboard.')) return;
+      if (cmd === 'leave' && !confirm('Leave the table? Your results stay on the leaderboard.')) return;
       const res = await emit('player', { cmd, seat: m.dataset.seat });
-      if (cmd === 'leave' && res.ok) {
-        forget(roomId);
-        location.href = '/';
-      }
+      if (cmd === 'leave' && res.ok) { forget(roomId); location.href = '/'; }
       return;
     }
     const k = e.target.closest('[data-kick]');
     if (k && confirm(`Remove ${k.dataset.name} from the table?`)) return emit('host', { cmd: 'kick', target: k.dataset.kick });
     const tr = e.target.closest('[data-transfer]');
     if (tr && confirm(`Make ${tr.dataset.name} the host?`)) return emit('host', { cmd: 'transfer', target: tr.dataset.transfer });
-    if (e.target.id === 'open-settings') openSettings();
   });
 
   // ───────── table ─────────
-  function seatPos(displayIdx, rx, ry, extraDeg = 0) {
-    const a = ((90 + displayIdx * 45 + extraDeg) * Math.PI) / 180;
+  const ANGLES_WIDE = [90, 135, 180, 225, 270, 315, 0, 45];
+  const ANGLES_TALL = [90, 140, 180, 220, 270, 320, 0, 40];
+  function seatPos(d, rx, ry, extraDeg = 0) {
+    const a = (((mobileMQ.matches ? ANGLES_TALL : ANGLES_WIDE)[d] + extraDeg) * Math.PI) / 180;
     return { left: 50 + rx * Math.cos(a), top: 50 + ry * Math.sin(a) };
+  }
+  function winners() {
+    const h = state.hand;
+    const seats = new Set(), cards = new Set();
+    if (h && h.finished && h.result) {
+      for (const p of h.result.pots) for (const w of p.winners) seats.add(w.seat);
+      for (const hh of h.result.hands) if (seats.has(hh.seat)) hh.best.forEach((c) => cards.add(c));
+    }
+    return { seats, cards, showdown: !!(h && h.finished && h.result && !h.result.uncontested) };
   }
 
   function renderTable() {
-    const s = state;
-    const h = s.hand;
+    const s = state, h = s.hand;
     const mySeat = s.me ? s.me.seat : null;
     const disp = (seat) => (mySeat === null ? seat : (seat - mySeat + 8) % 8);
+    const mobile = mobileMQ.matches;
 
-    // dealer narration = latest log entry
     const last = [...s.log].reverse().find((l) => l.kind !== 'system') || s.log[s.log.length - 1];
     $('#dealer-bubble').textContent = last ? last.text : 'Welcome!';
-    $('#dealer-bubble').title = last ? last.text : '';
 
-    // winning cards highlight
-    const winSeats = new Set();
-    const winCards = new Set();
-    if (h && h.finished && h.result) {
-      for (const p of h.result.pots) for (const w of p.winners) winSeats.add(w.seat);
-      for (const hh of h.result.hands) if (winSeats.has(hh.seat)) hh.best.forEach((c) => winCards.add(c));
-    }
-    const showdown = h && h.finished && h.result && !h.result.uncontested;
-
-    // board
+    const W = winners();
     const board = h ? h.board : [];
     let bhtml = '';
     for (let i = 0; i < 5; i++) {
       const c = board[i];
-      bhtml += c ? cardHTML(c, showdown ? (winCards.has(c) ? 'win' : 'dim') : '') : cardHTML(null);
+      bhtml += c ? cardHTML(c, W.showdown ? (W.cards.has(c) ? 'win' : 'dim') : '') : cardHTML(null);
     }
-    const boardEl = $('#board');
-    if (boardEl.dataset.k !== bhtml) { boardEl.innerHTML = bhtml; boardEl.dataset.k = bhtml; }
+    setHTML('#board', bhtml);
 
-    // pot
-    let pot = '';
+    // Pot / winner banner / start CTA
+    const pot = $('#pot');
+    let potHTML = '', potCls = 'pot';
     if (h && h.finished && h.result) {
-      pot = h.result.pots.map((p) => `${p.name}: ${fmt(p.amount)} → ${p.winners.map((w) => esc(w.name)).join(', ')}`).join(' · ');
+      const p0 = h.result.pots[0];
+      const names = [...new Set(h.result.pots.flatMap((p) => p.winners.map((w) => w.name)))];
+      const total = h.result.pots.reduce((a, p) => a + p.amount, 0);
+      const hand = p0?.winners[0]?.hand;
+      potHTML = `🏆 ${names.map(esc).join(' & ')} win${names.length > 1 ? '' : 's'} ${fmt(total)}${hand ? ` · ${esc(hand)}` : ''}`;
+      potCls = 'pot win';
     } else if (h && h.totalPot) {
-      pot = `Pot ${fmt(h.totalPot)}`;
+      potHTML = `<span class="chip"></span>Pot ${fmt(h.totalPot)}`;
     } else if (!s.running) {
-      pot = s.isHost ? 'Press ▶ Start game when everyone is here' : 'Waiting for the host to start…';
-    }
-    $('#pot').innerHTML = pot;
+      if (s.isHost) { potHTML = '▶ Start game'; potCls = 'pot cta'; } else potHTML = 'Waiting for the host to start…';
+    } else potHTML = 'Waiting for players…';
+    if (pot.dataset.k !== potCls + potHTML) { pot.className = potCls; pot.innerHTML = potHTML; pot.dataset.k = potCls + potHTML; }
+    pot.onclick = potCls === 'pot cta' ? () => emit('host', { cmd: 'start' }) : null;
 
-    // seats
+    // Seats
     let html = '';
     for (let seat = 0; seat < s.maxSeats; seat++) {
       const p = s.seats[seat];
       const d = disp(seat);
-      const pos = seatPos(d, 50, 50);
+      const pos = d === 0 && mobile ? seatPos(d, 50, 45) : seatPos(d, 50, 50);
       if (!p) {
         const canSit = s.me && s.me.seat === null && !s.me.left;
-        html += `<div class="seat empty" style="left:${pos.left}%;top:${pos.top}%"><div class="hole"></div><div class="plate">${canSit ? `<button class="btn small" data-me="sit" data-seat="${seat}">Sit here</button>` : `<div class="tag">Seat ${seat + 1}</div><div class="tag">Empty</div>`}</div></div>`;
+        html += `<div class="seat empty" style="left:${pos.left}%;top:${pos.top}%"><div class="hole"></div><div class="plate">${canSit ? `<button class="btn small primary" data-me="sit" data-seat="${seat}">Sit</button>` : 'Empty'}</div><div class="tag"></div></div>`;
         continue;
       }
       const isMe = p.pid === s.you;
       const turn = h && !h.finished && h.toAct === seat;
-      const cls = ['seat', isMe && 'me', turn && 'turn', p.folded && 'folded', !p.connected && 'offline', winSeats.has(seat) && 'winner'].filter(Boolean).join(' ');
-      const cards = p.cards ? p.cards.map((c) => cardHTML(c, `sm ${showdown && winSeats.has(seat) && winCards.has(c) ? 'win' : ''}`)).join('') : '';
-      let tag = '';
-      if (p.allIn) tag = '<span class="badge-allin">ALL-IN</span>';
-      else if (p.handName && showdown) tag = esc(p.handName);
+      const won = W.seats.has(seat);
+      const cls = ['seat', isMe && 'me', turn && 'turn', p.folded && 'folded', !p.connected && 'offline', won && 'winner'].filter(Boolean).join(' ');
+      // Your own cards are shown big in the dock; on the table only opponents' cards.
+      const cards = p.cards && !isMe ? p.cards.map((c) => cardHTML(c, `sm ${W.showdown && won && W.cards.has(c) ? 'win' : ''}`)).join('') : '';
+      let tag = '', tagCls = 'tag';
+      if (won && h.result) { const amt = h.result.pots.flatMap((x) => x.winners).filter((w) => w.seat === seat).reduce((a, w) => a + w.amount, 0); tag = `+${fmt(amt)}`; tagCls += ' win'; }
+      else if (p.allIn) { tag = 'ALL-IN'; tagCls += ' allin'; }
+      else if (p.handName && W.showdown) tag = esc(p.handName);
       else if (p.lastAction) tag = esc(p.lastAction);
       else if (p.sittingOut) tag = 'Sitting out';
-      else if (!p.inHand && h && !h.finished) tag = 'Waiting for next hand';
-      else if (p.chips === 0) tag = 'Out of chips';
+      else if (!p.inHand && h && !h.finished) tag = 'Next hand';
+      else if (p.chips === 0) tag = 'Busted';
       html += `<div class="${cls}" style="left:${pos.left}%;top:${pos.top}%">
         <div class="hole">${cards}</div>
-        <div class="plate">${p.isHost ? '<span class="crown" title="Host">👑</span>' : ''}
-          <div class="nm">${esc(p.name)}${isMe ? ' (you)' : ''}</div>
-          <div class="ch">${fmt(p.chips)}</div>
-          <div class="tag">${tag}</div>
-          ${turn ? '<div class="timer" data-timer></div>' : ''}
-        </div></div>`;
+        <div class="plate">${p.isHost ? '<span class="host-crown" title="Host">👑</span>' : ''}${avatar(p.name)}<div class="info"><div class="nm">${esc(isMe ? 'You' : p.name)}</div><div class="ch">${fmt(p.chips)}</div></div>${turn ? '<div class="timer" data-timer></div>' : ''}</div>
+        <div class="${tagCls}">${tag}</div></div>`;
       if (p.bet > 0) {
-        const bp = seatPos(d, 31, 29);
+        const bp = mobile ? seatPos(d, 30, 31) : seatPos(d, 31, 29);
         html += `<div class="bet" style="left:${bp.left}%;top:${bp.top}%"><span class="chip"></span>${fmt(p.bet)}</div>`;
       }
       if (h && h.button === seat) {
-        const dp = seatPos(d, 36, 36, 16);
+        const dp = mobile ? seatPos(d, 33, 36, -20) : seatPos(d, 37, 37, -16);
         html += `<div class="dbtn" style="left:${dp.left}%;top:${dp.top}%" title="Dealer button">D</div>`;
       }
     }
-    const seatsEl = $('#seats');
-    if (seatsEl.dataset.k !== html) { seatsEl.innerHTML = html; seatsEl.dataset.k = html; }
+    setHTML('#seats', html);
+  }
+
+  // ───────── my hand (dock) ─────────
+  function renderMyHand() {
+    const s = state, h = s.hand;
+    const mine = s.me && s.me.seat !== null ? s.seats[s.me.seat] : null;
+    if (!h || !mine || !mine.cards || !mine.cards.length) { setHTML('#my-hand', ''); return; }
+    const W = winners();
+    const won = W.seats.has(s.me.seat);
+    const cards = mine.cards.map((c) => cardHTML(c, `lg ${W.showdown && won && W.cards.has(c) ? 'win' : ''}${mine.folded ? ' dim' : ''}`)).join('');
+    let name = describeHand(mine.cards, h.board);
+    let sub = `${fmt(mine.chips)} chips${mine.bet ? ` · ${fmt(mine.bet)} in` : ''}`;
+    if (mine.folded) { sub = `Folded · ${sub}`; }
+    if (won && h.result) name = `You win! ${name}`;
+    const myTurn = !!s.actions;
+    setHTML('#my-hand', `<div class="cards">${cards}</div><div class="hand-info"><div class="hand-name">${esc(name)}</div><div class="hand-sub">${sub}</div>${myTurn ? '<div class="my-timer"><i data-timer></i></div>' : ''}</div>`);
   }
 
   // ───────── actions ─────────
-  function renderActions() {
-    const s = state;
-    const a = s.actions;
-    const bar = $('#action-bar');
-    const h = s.hand;
-    const key = a ? `A|${h.number}|${h.toAct}|${a.currentBet}|${a.myBet}|${a.canRaise}|${a.maxRaiseTo}` : `I|${infoText()}`;
-    if (key === actionKey) return;
-    const wasMyTurn = actionKey.startsWith('A|');
-    actionKey = key;
-    if (!a) { bar.innerHTML = `<span class="info">${infoText()}</span>`; return; }
-    if (!wasMyTurn) beep();
-
-    const potAfterCall = h.totalPot + a.toCall;
-    const halfPot = Math.max(a.minRaiseTo, Math.min(a.maxRaiseTo, a.currentBet + Math.round(potAfterCall / 2)));
-    const fullPot = Math.max(a.minRaiseTo, Math.min(a.maxRaiseTo, a.currentBet + potAfterCall));
-    const allInIsCall = !a.canRaise && a.toCall >= s.me.chips;
-    bar.innerHTML = `
-      <span class="info" id="turn-info">Your turn</span>
-      <button class="btn danger" data-act="fold">Fold<span class="kbd">F</span></button>
-      ${a.canCheck
-        ? '<button class="btn" data-act="check">Check<span class="kbd">C</span></button>'
-        : `<button class="btn primary" data-act="call">${allInIsCall ? 'All-in' : 'Call'} ${fmt(a.toCall)}<span class="kbd">C</span></button>`}
-      ${a.canRaise ? `
-        <div class="raise-box">
-          <button class="btn" data-preset="${a.minRaiseTo}">Min</button>
-          <button class="btn" data-preset="${halfPot}">½ Pot</button>
-          <button class="btn" data-preset="${fullPot}">Pot</button>
-          <button class="btn" data-preset="${a.maxRaiseTo}">Max</button>
-          <input type="range" id="raise-range" min="${a.minRaiseTo}" max="${a.maxRaiseTo}" step="1" value="${a.minRaiseTo}" />
-          <input type="number" id="raise-num" min="${a.minRaiseTo}" max="${a.maxRaiseTo}" value="${a.minRaiseTo}" />
-        </div>
-        <button class="btn gold" data-act="raise" id="raise-btn">${a.isBet ? 'Bet' : 'Raise to'} ${fmt(a.minRaiseTo)}<span class="kbd">R</span></button>` : ''}`;
-    if (a.canRaise) {
-      const range = $('#raise-range'), num = $('#raise-num'), btn = $('#raise-btn');
-      const set = (v) => {
-        v = Math.max(a.minRaiseTo, Math.min(a.maxRaiseTo, Math.floor(Number(v) || 0)));
-        range.value = v; num.value = v;
-        btn.innerHTML = `${v === a.maxRaiseTo ? 'All-in' : a.isBet ? 'Bet' : 'Raise to'} ${fmt(v)}<span class="kbd">R</span>`;
-      };
-      range.oninput = () => set(range.value);
-      num.onchange = () => set(num.value);
-      bar.querySelectorAll('[data-preset]').forEach((b) => (b.onclick = () => set(b.dataset.preset)));
-    }
+  function infoText() {
+    const s = state, h = s.hand;
+    if (!s.me || s.me.left) return 'You left this table.';
+    if (s.me.seat === null) return 'You are watching. Tap <b>Sit</b> on an empty seat to play.';
+    if (!s.running && (!h || h.finished)) return s.isHost ? 'Everyone here? Tap <b>▶ Start game</b>.' : 'Waiting for the host to start…';
+    if (s.me.chips === 0 && (!h || h.finished || !s.seats[s.me.seat]?.inHand)) return 'You are out of chips.';
+    if (s.me.sittingOut) return 'You are sitting out.';
+    if (!h) return 'Waiting for players…';
+    if (h.finished) return 'Next hand starting…';
+    const mine = s.seats[s.me.seat];
+    if (!mine?.inHand) return 'You\'ll be dealt in next hand.';
+    if (mine.folded) return 'You folded. Next hand soon.';
+    if (h.toAct === null) return 'Dealing…';
+    return `Waiting for <b>${esc(s.seats[h.toAct]?.name)}</b>…`;
+  }
+  function contextButton() {
+    const s = state, h = s.hand;
+    if (!s.me || s.me.seat === null || s.me.left) return '';
+    if (s.isHost && !s.running && (!h || h.finished)) return '<button class="btn accent wide" data-host="start">▶ Start game</button>';
+    if (s.me.chips === 0 && (!h || h.finished || !s.seats[s.me.seat]?.inHand)) return `<button class="btn accent wide" data-me="rebuy">💰 Rebuy ${fmt(s.settings.startingStack)}</button>`;
+    if (s.me.sittingOut) return '<button class="btn green wide" data-me="sitIn">🙋 Sit back in</button>';
+    return '';
   }
 
-  function infoText() {
-    const s = state;
-    const h = s.hand;
-    if (!s.me || s.me.left) return 'You left this table.';
-    if (s.me.seat === null) return 'You are spectating. Grab an empty seat if one opens up.';
-    if (!s.running && (!h || h.finished)) return s.isHost ? 'Game is paused. Press ▶ Start game.' : 'Waiting for the host to start the game…';
-    if (s.me.chips === 0 && (!h || h.finished || !s.seats[s.me.seat]?.inHand)) return 'You are out of chips. Hit Rebuy to get back in.';
-    if (s.me.sittingOut) return 'You are sitting out. Press "Sit in" to play the next hand.';
-    if (!h) return 'Waiting for players…';
-    if (h.finished) return 'Next hand coming up…';
-    const mine = s.seats[s.me.seat];
-    if (!mine?.inHand) return 'You will be dealt in next hand.';
-    if (mine.folded) return 'You folded. Sit tight for the next hand.';
-    if (h.toAct === null) return 'Dealing…';
-    return `Waiting for ${esc(s.seats[h.toAct]?.name)}…`;
+  function presetsFor(a, h) {
+    const potAfterCall = h.totalPot + a.toCall;
+    const clamp = (v) => Math.max(a.minRaiseTo, Math.min(a.maxRaiseTo, Math.round(v)));
+    return [
+      ['Min', a.minRaiseTo],
+      ['½ Pot', clamp(a.currentBet + potAfterCall / 2)],
+      ['¾ Pot', clamp(a.currentBet + potAfterCall * 0.75)],
+      ['Pot', clamp(a.currentBet + potAfterCall)],
+      ['All-in', a.maxRaiseTo],
+    ];
+  }
+
+  function renderActions() {
+    const s = state, a = s.actions, h = s.hand;
+    const bar = $('#action-bar');
+    const key = a ? `A|${h.number}|${h.toAct}|${a.currentBet}|${a.myBet}|${a.canRaise}|${a.maxRaiseTo}|${raiseOpen}|${raiseTo}` : `I|${infoText()}|${contextButton()}`;
+    if (key === actionKey) return;
+    const wasMyTurn = actionKey.startsWith('A|');
+    if (!a) { raiseOpen = false; }
+    actionKey = key;
+    if (!a) { bar.innerHTML = `<div class="info">${infoText()}</div>${contextButton()}`; return; }
+    if (!wasMyTurn) { yourTurnAlert(); raiseTo = a.minRaiseTo; raiseOpen = false; }
+    raiseTo = Math.max(a.minRaiseTo, Math.min(a.maxRaiseTo, raiseTo || a.minRaiseTo));
+
+    const allInCall = !a.canCheck && a.toCall >= s.me.chips;
+    const verb = a.isBet ? 'Bet' : 'Raise';
+    let html = '';
+    if (raiseOpen && a.canRaise) {
+      const step = Math.max(1, s.settings.bigBlind);
+      html += `<div class="raise-panel">
+        <div class="presets">${presetsFor(a, h).map(([l, v]) => `<button data-preset="${v}" class="${v === raiseTo ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="slider-row">
+          <button class="step" data-step="-${step}">−</button>
+          <input type="range" id="raise-range" min="${a.minRaiseTo}" max="${a.maxRaiseTo}" step="1" value="${raiseTo}" />
+          <button class="step" data-step="${step}">+</button>
+          <div class="amount" id="raise-amount">${fmt(raiseTo)}</div>
+        </div></div>`;
+    }
+    const callBtn = a.canCheck
+      ? '<button class="act check" data-act="check">Check<span class="kbd">C</span></button>'
+      : `<button class="act call" data-act="call">${allInCall ? 'All-in' : 'Call'}<small>${fmt(a.toCall)}</small></button>`;
+    let raiseBtn = '';
+    if (a.canRaise) {
+      raiseBtn = raiseOpen
+        ? `<button class="act raise open" data-act="raise" id="raise-btn">${raiseTo === a.maxRaiseTo ? 'All-in' : `${verb} to`}<small id="raise-btn-amt">${fmt(raiseTo)}</small></button>`
+        : `<button class="act raise" data-open-raise>${verb}<small>${fmt(a.minRaiseTo)}+</small></button>`;
+    }
+    html += `<div class="actions ${a.canRaise ? '' : 'two'}">
+      <button class="act fold" data-act="fold">Fold<span class="kbd">F</span></button>${callBtn}${raiseBtn}</div>`;
+    bar.innerHTML = html;
+
+    const range = $('#raise-range');
+    if (range) range.oninput = () => setRaise(range.value, false);
+  }
+  function setRaise(v, rerender = true) {
+    const a = state.actions;
+    if (!a) return;
+    raiseTo = Math.max(a.minRaiseTo, Math.min(a.maxRaiseTo, Math.floor(Number(v) || 0)));
+    if (rerender) { renderActions(); return; }
+    // live update while dragging (no re-render so the slider keeps focus)
+    $('#raise-amount').textContent = fmt(raiseTo);
+    const btn = $('#raise-btn');
+    if (btn) btn.innerHTML = `${raiseTo === a.maxRaiseTo ? 'All-in' : `${a.isBet ? 'Bet' : 'Raise'} to`}<small>${fmt(raiseTo)}</small>`;
+    document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('on', Number(b.dataset.preset) === raiseTo));
+    actionKey = actionKey.replace(/\|[^|]*$/, `|${raiseTo}`);
   }
 
   async function sendAction(type) {
-    let amount;
-    if (type === 'raise') amount = Number($('#raise-num').value);
-    actionKey = ''; // force re-render after response
+    const amount = type === 'raise' ? raiseTo : undefined;
+    actionKey = '';
+    raiseOpen = false;
     const res = await emit('action', { type, amount });
     if (!res.ok) renderActions();
   }
   $('#action-bar').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
-    if (b) sendAction(b.dataset.act);
+    if (b) return sendAction(b.dataset.act);
+    if (e.target.closest('[data-open-raise]')) { raiseOpen = true; renderActions(); return; }
+    const p = e.target.closest('[data-preset]');
+    if (p) return setRaise(p.dataset.preset);
+    const st = e.target.closest('[data-step]');
+    if (st) return setRaise(raiseTo + Number(st.dataset.step));
   });
   document.addEventListener('keydown', (e) => {
-    if (!state?.actions || e.target.matches('input, textarea') || e.metaKey || e.ctrlKey) return;
+    if (!state?.actions || e.target.matches('input:not([type=range]), textarea') || e.metaKey || e.ctrlKey) return;
     const k = e.key.toLowerCase();
     if (k === 'f') sendAction('fold');
     else if (k === 'c') sendAction(state.actions.canCheck ? 'check' : 'call');
-    else if (k === 'r' && state.actions.canRaise) sendAction('raise');
+    else if (k === 'r' && state.actions.canRaise) { if (raiseOpen) sendAction('raise'); else { raiseOpen = true; renderActions(); } }
+    else if (k === 'escape' && raiseOpen) { raiseOpen = false; renderActions(); }
+    else if (k === 'enter' && raiseOpen) sendAction('raise');
   });
 
-  // shot clock animation
+  // Shot clock animation
   function tick() {
-    if (state?.hand && state.hand.deadline && !state.hand.finished) {
-      const left = Math.max(0, state.hand.deadline - (Date.now() + clockOffset));
-      const frac = left / state.hand.turnMs;
-      const t = document.querySelector('[data-timer]');
-      if (t) {
+    const h = state?.hand;
+    if (h && h.deadline && !h.finished) {
+      const left = Math.max(0, h.deadline - (Date.now() + clockOffset));
+      const frac = left / h.turnMs;
+      const cls = frac < 0.2 ? ' crit' : frac < 0.45 ? ' warn' : '';
+      document.querySelectorAll('[data-timer]').forEach((t) => {
         t.style.width = `${frac * 100}%`;
-        t.className = `timer${frac < 0.2 ? ' crit' : frac < 0.45 ? ' warn' : ''}`;
-      }
-      const info = document.getElementById('turn-info');
-      if (info) info.textContent = `Your turn · ${Math.ceil(left / 1000)}s`;
+        t.className = t.tagName === 'I' ? cls.trim() : `timer${cls}`;
+      });
     }
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
 
-  // ───────── sidebar ─────────
+  // ───────── sidebar / sheet ─────────
   document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => {
     activeTab = b.dataset.tab;
     document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
     document.querySelectorAll('.tab-body').forEach((x) => x.classList.toggle('hidden', x.id !== `tab-${activeTab}`));
-    if (activeTab === 'chat') { seenChat = state?.chat.length || 0; $('#chat-badge').classList.add('hidden'); $('#chat-input').focus(); }
+    markTabSeen();
+    if (activeTab === 'chat' && !mobileMQ.matches) $('#chat-input').focus();
     if (activeTab === 'alltime') loadAllTime();
     render();
   }));
+  function markTabSeen() {
+    if (activeTab === 'chat' && (sheetOpen || !mobileMQ.matches)) seenChat = state?.chat.length || 0;
+    updateBadges();
+  }
+  function updateBadges() {
+    const unread = (state?.chat.length || 0) - seenChat;
+    for (const id of ['#chat-badge', '#chat-badge-m']) {
+      $(id).textContent = unread;
+      $(id).classList.toggle('hidden', unread <= 0);
+    }
+  }
+
+  const signed = (n) => `<span class="${n >= 0 ? 'pos' : 'neg'}">${n >= 0 ? '+' : ''}${fmt(n)}</span>`;
 
   function renderSidebar() {
     const s = state;
-    // Session / leaderboard
     const meRow = s.leaderboard.find((p) => p.pid === s.you);
     const st = meRow?.stats;
     let html = '';
     if (st) {
       const winRate = st.handsPlayed ? Math.round((st.handsWon / st.handsPlayed) * 100) : 0;
-      const vpip = st.handsPlayed ? Math.round((st.vpip / st.handsPlayed) * 100) : 0;
-      html += `<h4>Your session</h4><div class="stat-grid">
-        <div class="stat"><b class="${meRow.net >= 0 ? 'pos' : 'neg'}">${meRow.net >= 0 ? '+' : ''}${fmt(meRow.net)}</b><span>Net</span></div>
+      html += `<h4>You tonight</h4><div class="stat-grid">
+        <div class="stat"><b>${signed(meRow.net)}</b><span>Net</span></div>
         <div class="stat"><b>${st.handsWon}/${st.handsPlayed}</b><span>Hands won</span></div>
         <div class="stat"><b>${winRate}%</b><span>Win rate</span></div>
         <div class="stat"><b>${fmt(st.biggestPot)}</b><span>Biggest pot</span></div>
-        <div class="stat"><b>${vpip}%</b><span>VPIP</span></div>
-        <div class="stat"><b>${st.showdownsWon}</b><span>Showdowns won</span></div></div>`;
+        <div class="stat"><b>${st.potsWon}</b><span>Pots won</span></div>
+        <div class="stat"><b>${meRow.buyIns}</b><span>Buy-ins</span></div></div>`;
     }
-    html += `<h4>Leaderboard · ${s.handNumber} hands dealt</h4><table class="lb"><thead><tr><th>Player</th><th class="num">Chips</th><th class="num">Net</th><th class="num">Pots</th><th class="num">Buy-ins</th></tr></thead><tbody>`;
-    for (const p of s.leaderboard) {
-      const status = p.left ? 'left' : !p.connected ? 'offline' : p.seat === null ? 'watching' : p.sittingOut ? 'sitting out' : `seat ${p.seat + 1}`;
-      const hostTools = s.isHost && p.pid !== s.you && !p.left
-        ? ` <button class="kick" title="Make host" data-transfer="${p.pid}" data-name="${esc(p.name)}">👑</button><button class="kick" title="Remove" data-kick="${p.pid}" data-name="${esc(p.name)}">✕</button>` : '';
-      html += `<tr><td>${p.pid === s.hostId ? '👑 ' : ''}${esc(p.name)}${hostTools}<div class="small-muted">${status} · won ${p.stats.handsWon}/${p.stats.handsPlayed}</div></td>
-        <td class="num">${fmt(p.chips)}</td><td class="num ${p.net >= 0 ? 'pos' : 'neg'}">${p.net >= 0 ? '+' : ''}${fmt(p.net)}</td>
-        <td class="num">${p.stats.potsWon}</td><td class="num">${p.buyIns}</td></tr>`;
-    }
-    html += '</tbody></table>';
+    html += `<h4>Leaderboard · ${s.handNumber} hands</h4>`;
+    s.leaderboard.forEach((p, i) => {
+      const status = p.left ? 'left' : !p.connected ? 'offline' : p.seat === null ? 'watching' : p.sittingOut ? 'sitting out' : `${p.stats.potsWon} pots · ${p.buyIns} buy-in${p.buyIns === 1 ? '' : 's'}`;
+      const tools = s.isHost && p.pid !== s.you && !p.left
+        ? `<span class="tools"><button class="mini" title="Make host" data-transfer="${p.pid}" data-name="${esc(p.name)}">Make host</button><button class="mini danger" title="Remove from table" data-kick="${p.pid}" data-name="${esc(p.name)}">Remove</button></span>` : '';
+      html += `<div class="lb-row"><span class="rank">${i + 1}</span>${avatar(p.name)}
+        <div class="who"><b>${p.pid === s.hostId ? '👑 ' : ''}${esc(p.name)}${p.pid === s.you ? ' (you)' : ''}</b><span class="small-muted">${status}</span></div>
+        <div class="nums"><b>${signed(p.net)}</b><span class="small-muted">${fmt(p.chips)} chips</span></div>${tools}</div>`;
+    });
     setHTML('#tab-players', html);
 
-    // Hand history
     let hh = s.history.length ? '' : '<p class="small-muted">No hands played yet.</p>';
     for (const x of s.history) {
       hh += `<div class="hist"><div class="top"><span>Hand #${x.number}</span><span class="pos">Pot ${fmt(x.pot)}</span></div>
         <div>${x.board.length ? x.board.map((c) => cardHTML(c, 'xs')).join('') : '<span class="small-muted">No flop</span>'}</div>
         <div class="line">🏆 ${x.winners.map((w) => `<b>${esc(w.name)}</b> +${fmt(w.amount)}`).join(', ')}</div>
-        ${x.hands.map((sh) => `<div class="line">${esc(sh.name)}: ${sh.hole.map((c) => cardHTML(c, 'xs')).join('')} ${esc(sh.hand)}</div>`).join('')}
-        <div class="line">Players: ${x.players.map(esc).join(', ')}</div></div>`;
+        ${x.hands.map((sh) => `<div class="line">${esc(sh.name)}: ${sh.hole.map((c) => cardHTML(c, 'xs')).join('')} ${esc(sh.hand)}</div>`).join('')}</div>`;
     }
     setHTML('#tab-history', hh);
 
-    // Log
-    const logEl = $('#tab-log');
-    const lh = [...s.log].reverse().map((l) => `<div class="log-line ${l.kind}"><time>${new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>${esc(l.text)}</div>`).join('');
-    setHTML('#tab-log', lh);
-    if (s.log.length !== lastLogLen) { logEl.scrollTop = 0; lastLogLen = s.log.length; }
+    setHTML('#tab-log', [...s.log].reverse().map((l) => `<div class="log-line ${l.kind}"><time>${new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>${esc(l.text)}</div>`).join(''));
 
-    // Chat
     const list = $('#chat-list');
     const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
-    setHTML('#chat-list', s.chat.map((m) => `<div class="chat-msg"><b>${esc(m.name)}:</b> ${esc(m.text)}</div>`).join('') || '<p class="small-muted">Say hi 👋</p>');
+    setHTML('#chat-list', s.chat.map((m) => `<div class="chat-msg ${m.pid === s.you ? 'mine' : ''}"><b>${esc(m.name)}</b>${esc(m.text)}</div>`).join('') || '<p class="small-muted">Say hi 👋</p>');
     if (atBottom) list.scrollTop = list.scrollHeight;
-    if (activeTab === 'chat') seenChat = s.chat.length;
-    const unread = s.chat.length - seenChat;
-    $('#chat-badge').textContent = unread;
-    $('#chat-badge').classList.toggle('hidden', unread <= 0);
-  }
-  function setHTML(sel, html) {
-    const el = $(sel);
-    if (el.dataset.k !== html) { el.innerHTML = html; el.dataset.k = html; }
-  }
-
-  // ───────── all-time results (saved on the server after every hand) ─────────
-  async function loadAllTime() {
-    setHTML('#tab-alltime', '<p class="small-muted">Loading…</p>');
-    const res = await emit('sessions', {});
-    if (!res.ok) return;
-    const signed = (n) => `<span class="${n >= 0 ? 'pos' : 'neg'}">${n >= 0 ? '+' : ''}${fmt(n)}</span>`;
-    let html = '<h4>All-time standings</h4>';
-    if (!res.allTime.length) html += '<p class="small-muted">Results appear here after the first hand is played.</p>';
-    else {
-      html += '<table class="lb"><thead><tr><th>Player</th><th class="num">Nights</th><th class="num">Net</th><th class="num">Pots</th><th class="num">Best night</th></tr></thead><tbody>';
-      res.allTime.forEach((p, i) => {
-        html += `<tr><td>${i === 0 ? '🏆 ' : ''}${esc(p.name)}<div class="small-muted">won ${p.handsWon}/${p.handsPlayed} hands · biggest pot ${fmt(p.biggestPot)}</div></td>
-          <td class="num">${p.nights}</td><td class="num">${signed(p.net)}</td><td class="num">${p.potsWon}</td><td class="num">${signed(p.bestNight)}</td></tr>`;
-      });
-      html += '</tbody></table>';
-    }
-    html += '<h4>Past nights</h4>';
-    for (const s of res.sessions) {
-      const d = new Date(s.startedAt);
-      html += `<div class="hist"><div class="top"><span>${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</span><span class="small-muted">${s.hands} hands · blinds ${esc(s.blinds)}</span></div>
-        ${s.players.map((p) => `<div class="line">${esc(p.name)}: ${signed(p.net)} · ${p.potsWon} pots${p.buyIns > 1 ? ` · ${p.buyIns} buy-ins` : ''}</div>`).join('')}</div>`;
-    }
-    setHTML('#tab-alltime', html);
+    markTabSeen();
   }
 
   $('#chat-form').onsubmit = (e) => {
@@ -488,6 +616,26 @@
     emit('chat', { text });
     $('#chat-input').value = '';
   };
+
+  async function loadAllTime() {
+    setHTML('#tab-alltime', '<p class="small-muted">Loading…</p>');
+    const res = await emit('sessions', {});
+    if (!res.ok) return;
+    let html = '<h4>All-time standings</h4>';
+    if (!res.allTime.length) html += '<p class="small-muted">Results appear here after the first hand.</p>';
+    res.allTime.forEach((p, i) => {
+      html += `<div class="lb-row"><span class="rank">${i === 0 ? '🏆' : i + 1}</span>${avatar(p.name)}
+        <div class="who"><b>${esc(p.name)}</b><span class="small-muted">${p.nights} night${p.nights === 1 ? '' : 's'} · ${p.potsWon} pots · best ${fmt(p.bestNight)}</span></div>
+        <div class="nums"><b>${signed(p.net)}</b><span class="small-muted">${p.handsWon}/${p.handsPlayed} hands</span></div></div>`;
+    });
+    html += '<h4>Past nights</h4>';
+    for (const s of res.sessions) {
+      const d = new Date(s.startedAt);
+      html += `<div class="hist"><div class="top"><span>${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</span><span class="small-muted">${s.hands} hands · ${esc(s.blinds)}</span></div>
+        ${s.players.map((p) => `<div class="line"><b>${esc(p.name)}</b> ${signed(p.net)} · ${p.potsWon} pots${p.buyIns > 1 ? ` · ${p.buyIns} buy-ins` : ''}</div>`).join('')}</div>`;
+    }
+    setHTML('#tab-alltime', html);
+  }
 
   // ───────── settings dialog ─────────
   function openSettings() {

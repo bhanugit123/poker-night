@@ -2,61 +2,70 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0f1e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Poker Night" />
   <title>Poker Night · Texas Hold'em</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♠</text></svg>" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <!-- ───────── Lobby ───────── -->
   <section id="lobby" class="screen">
     <div class="lobby-card">
-      <h1><span class="suit">♠</span> Poker Night</h1>
-      <p class="sub">Private Texas Hold'em for you and up to 7 friends.</p>
+      <div class="logo"><span>♠</span></div>
+      <h1>Poker Night</h1>
+      <p class="sub">Texas Hold'em with your friends</p>
 
       <label class="field">Your name
         <input id="name" maxlength="16" placeholder="e.g. Vishnu" autocomplete="nickname" />
       </label>
       <label class="field hidden" id="pw-field">Table password
-        <input id="password" type="password" placeholder="Ask the host in your group chat" autocomplete="current-password" />
+        <input id="password" type="password" placeholder="Ask the host" autocomplete="current-password" />
       </label>
 
-      <div id="join-box" class="box">
-        <h3>Join a table</h3>
-        <div class="row">
-          <input id="room-code" maxlength="6" placeholder="Invite code" />
-          <button id="join-btn" class="btn primary">Join</button>
-        </div>
+      <div id="join-box">
+        <label class="field">Invite code
+          <input id="room-code" maxlength="6" placeholder="ABC123" autocapitalize="characters" autocomplete="off" />
+        </label>
+        <button id="join-btn" class="btn primary wide">Join table</button>
       </div>
 
-      <div class="divider"><span>or</span></div>
-
-      <div class="box">
-        <h3>Host a new table</h3>
-        <div class="grid4">
-          <label>Small blind<input id="s-sb" type="number" value="10" min="1" /></label>
-          <label>Big blind<input id="s-bb" type="number" value="20" min="2" /></label>
-          <label>Buy-in<input id="s-stack" type="number" value="2000" min="200" /></label>
-          <label>Turn (sec)<input id="s-turn" type="number" value="30" min="10" max="300" /></label>
-        </div>
-        <button id="create-btn" class="btn gold wide">Create table &amp; get invite link</button>
+      <div id="create-box">
+        <div class="divider"><span>or host a new game</span></div>
+        <details class="settings">
+          <summary>Table settings</summary>
+          <div class="grid2">
+            <label>Small blind<input id="s-sb" type="number" inputmode="numeric" value="10" min="1" /></label>
+            <label>Big blind<input id="s-bb" type="number" inputmode="numeric" value="20" min="2" /></label>
+            <label>Buy-in<input id="s-stack" type="number" inputmode="numeric" value="2000" min="200" /></label>
+            <label>Seconds per turn<input id="s-turn" type="number" inputmode="numeric" value="30" min="10" max="300" /></label>
+          </div>
+        </details>
+        <button id="create-btn" class="btn accent wide">Create table</button>
       </div>
       <p id="lobby-error" class="error"></p>
-      <p class="fine">Play chips only. No real money.</p>
+      <p class="fine">Play chips only · no real money</p>
     </div>
   </section>
 
   <!-- ───────── Game ───────── -->
   <section id="game" class="screen hidden">
     <header class="topbar">
-      <div class="brand"><span class="suit">♠</span> Poker Night</div>
-      <div class="room">
-        Room <b id="room-id"></b>
-        <button id="copy-invite" class="btn small">Copy invite link</button>
+      <div class="brand"><span class="logo-sm">♠</span><span class="brand-text">Poker Night</span></div>
+      <button id="share-btn" class="pill" title="Invite friends"><span class="pill-label">Room</span> <b id="room-id"></b> <span class="share-ico">↗</span></button>
+      <div class="meta"><span id="blinds"></span><span id="hand-no"></span></div>
+      <div class="top-actions">
+        <span id="conn" class="dot" title="Connection"></span>
+        <button id="panel-btn" class="icon-btn mobile-only" title="Stats & chat">📊<span id="chat-badge-m" class="badge hidden"></span></button>
+        <button id="menu-btn" class="icon-btn" title="Menu">☰</button>
       </div>
-      <div class="meta"><span id="blinds"></span><span id="hand-no"></span><span id="conn" class="dot"></span></div>
-      <div class="host-controls" id="host-controls"></div>
-      <div class="me-controls" id="me-controls"></div>
+      <div id="menu" class="menu hidden"></div>
     </header>
 
     <div class="layout">
@@ -65,10 +74,7 @@
           <div id="table" class="table">
             <div class="felt">
               <div class="center">
-                <div class="dealer">
-                  <div class="dealer-avatar">🎩</div>
-                  <div class="dealer-bubble" id="dealer-bubble">Welcome to the table!</div>
-                </div>
+                <div class="dealer"><span class="dealer-ico">🎩</span><span class="dealer-bubble" id="dealer-bubble">Welcome to the table!</span></div>
                 <div class="board" id="board"></div>
                 <div class="pot" id="pot"></div>
               </div>
@@ -77,10 +83,14 @@
           </div>
         </div>
 
-        <div id="action-bar" class="action-bar"></div>
+        <div class="dock">
+          <div id="my-hand" class="my-hand"></div>
+          <div id="action-bar" class="action-bar"></div>
+        </div>
       </main>
 
-      <aside class="sidebar">
+      <aside class="sidebar" id="sidebar">
+        <div class="sheet-head mobile-only"><span class="grab"></span><button id="sheet-close" class="icon-btn">✕</button></div>
         <nav class="tabs">
           <button data-tab="players" class="active">Session</button>
           <button data-tab="history">Hands</button>
@@ -94,22 +104,23 @@
         <div class="tab-body hidden" id="tab-log"></div>
         <div class="tab-body hidden" id="tab-chat">
           <div id="chat-list" class="chat-list"></div>
-          <form id="chat-form" class="chat-form"><input id="chat-input" maxlength="200" placeholder="Say something…" /><button class="btn small">Send</button></form>
+          <form id="chat-form" class="chat-form"><input id="chat-input" maxlength="200" placeholder="Say something…" enterkeyhint="send" /><button class="btn small primary">Send</button></form>
         </div>
       </aside>
+      <div id="scrim" class="scrim hidden"></div>
     </div>
 
     <dialog id="settings-dialog">
       <form method="dialog" id="settings-form">
         <h3>Table settings</h3>
-        <div class="grid4">
-          <label>Small blind<input name="smallBlind" type="number" min="1" /></label>
-          <label>Big blind<input name="bigBlind" type="number" min="2" /></label>
-          <label>Buy-in<input name="startingStack" type="number" min="20" /></label>
-          <label>Turn (sec)<input name="turnSeconds" type="number" min="10" max="300" /></label>
+        <div class="grid2">
+          <label>Small blind<input name="smallBlind" type="number" inputmode="numeric" min="1" /></label>
+          <label>Big blind<input name="bigBlind" type="number" inputmode="numeric" min="2" /></label>
+          <label>Buy-in<input name="startingStack" type="number" inputmode="numeric" min="20" /></label>
+          <label>Seconds per turn<input name="turnSeconds" type="number" inputmode="numeric" min="10" max="300" /></label>
         </div>
         <p class="fine">Changes apply from the next hand.</p>
-        <div class="row end"><button value="cancel" class="btn">Cancel</button><button value="save" class="btn primary">Save</button></div>
+        <div class="row end"><button value="cancel" class="btn ghost">Cancel</button><button value="save" class="btn primary">Save</button></div>
       </form>
     </dialog>
   </section>
